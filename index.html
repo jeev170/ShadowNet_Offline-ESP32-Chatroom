@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>ESP32 Hub Chat</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: linear-gradient(135deg, #667eea, #764ba2);
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .card {
+      background: #fff;
+      width: 95%;
+      max-width: 900px;
+      height: 90vh;
+      border-radius: 12px;
+      box-shadow: 0 12px 40px rgba(0,0,0,0.25);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .header {
+      padding: 10px 16px;
+      background: #667eea;
+      color: #fff;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 14px;
+    }
+    .body {
+      flex: 1;
+      display: flex;
+      min-height: 0;
+    }
+    .sidebar {
+      width: 200px;
+      background: #f7f7f7;
+      border-right: 1px solid #ddd;
+      padding: 10px;
+      font-size: 14px;
+      box-sizing: border-box;
+    }
+    .main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+    }
+    .messages {
+      flex: 1;
+      padding: 10px;
+      overflow-y: auto;
+      background: #fafafa;
+      box-sizing: border-box;
+    }
+    .msg {
+      background: #fff;
+      padding: 6px 8px;
+      margin-bottom: 6px;
+      border-radius: 6px;
+      font-size: 14px;
+    }
+    .msg.system {
+      text-align: center;
+      font-style: italic;
+      font-size: 12px;
+      background: transparent;
+      color: #666;
+      box-shadow: none;
+    }
+    .msg .name {
+      font-weight: 600;
+      color: #667eea;
+      margin-right: 6px;
+    }
+    .msg .time {
+      font-size: 11px;
+      color: #999;
+      margin-left: 6px;
+    }
+    .input-bar {
+      display: flex;
+      padding: 8px;
+      border-top: 1px solid #ddd;
+      background: #fff;
+      box-sizing: border-box;
+      gap: 6px;
+    }
+    .input-bar input[type=text] {
+      flex: 1;
+      padding: 8px;
+      border-radius: 6px;
+      border: 1px solid #ccc;
+      font-size: 14px;
+      box-sizing: border-box;
+    }
+    button {
+      padding: 8px 12px;
+      border-radius: 6px;
+      border: none;
+      background: #667eea;
+      color: #fff;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    button:disabled {
+      background: #aaa;
+      cursor: default;
+    }
+    #user-list div {
+      background: #fff;
+      margin-bottom: 4px;
+      padding: 4px 6px;
+      border-radius: 4px;
+      border-left: 3px solid #27ae60;
+    }
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      display: inline-block;
+      margin-right: 4px;
+      background: red;
+    }
+    .status-dot.online {
+      background: #27ae60;
+    }
+    #top-status {
+      font-size: 12px;
+    }
+    #username-box {
+      padding: 8px;
+      border-bottom: 1px solid #ddd;
+      background: #f7f7f7;
+    }
+    #username-box input {
+      width: 60%;
+      padding: 6px;
+      border-radius: 4px;
+      border: 1px solid #ccc;
+      font-size: 14px;
+      box-sizing: border-box;
+    }
+    @media (max-width: 700px) {
+      .sidebar { display:none; }
+    }
+  </style>
+</head>
+<body>
+<div class="card">
+  <div class="header">
+    <div>
+      <strong>ESP32 Hub Chat</strong><br>
+
+      <!-- UPDATED TOP STATUS BAR -->
+      <span id="top-status">
+        <span class="status-dot" id="dot"></span>
+        <span id="topText">Disconnected</span> • 
+        <span id="onlineCount">0</span> online
+      </span>
+    </div>
+  </div>
+
+  <div id="username-box">
+    Name: <input id="nameInput" type="text" maxlength="20" placeholder="Enter your name">
+    <button id="joinBtn">Join</button>
+    <span id="nameError" style="color:#e74c3c; font-size:12px;"></span>
+  </div>
+
+  <div class="body">
+    <div class="sidebar">
+      <strong>Online</strong> (<span id="userCount">0</span>)<br><br>
+      <div id="user-list"></div>
+    </div>
+
+    <div class="main">
+      <div class="messages" id="messages"></div>
+      <div class="input-bar">
+        <input id="msgInput" type="text" placeholder="Type a message..." maxlength="200">
+        <button id="sendBtn" disabled>Send</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  let connId = null;
+  let lastMsgId = 0;
+  let pollTimer = null;
+  let joined = false;
+
+  function setStatus(online, text) {
+    const dot = document.getElementById('dot');
+    const topText = document.getElementById('topText');
+    if (online) dot.classList.add('online'); else dot.classList.remove('online');
+    topText.textContent = text;
+  }
+
+  function addMessage(msg) {
+    const box = document.getElementById('messages');
+    const div = document.createElement('div');
+    div.className = 'msg';
+    if (msg.system) {
+      div.className += ' system';
+      div.textContent = msg.message;
+    } else {
+      const time = new Date(msg.timestamp * 1000).toLocaleTimeString();
+      div.innerHTML = '<span class="name">' + escapeHtml(msg.username) + ':</span> ' +
+                      escapeHtml(msg.message) +
+                      '<span class="time">' + time + '</span>';
+    }
+    box.appendChild(div);
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function escapeHtml(text) {
+    const div = document.createElement('div');
+    div.textContent = text;
+    return div.innerHTML;
+  }
+
+  async function registerConn() {
+    const res = await fetch('/api/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    const data = await res.json();
+    if (data.success) {
+      connId = data.conn_id;
+      return true;
+    }
+    return false;
+  }
+
+  async function joinChat() {
+    const nameInput = document.getElementById('nameInput');
+    const err = document.getElementById('nameError');
+    const username = nameInput.value.trim();
+    if (!username) {
+      err.textContent = "Name required";
+      return;
+    }
+    err.textContent = "";
+
+    if (!connId) {
+      const ok = await registerConn();
+      if (!ok) {
+        err.textContent = "Failed to register with ESP32";
+        return;
+      }
+    }
+
+    try {
+      const res = await fetch('/api/join', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ conn_id: connId, username: username })
+      });
+      const data = await res.json();
+      if (!data.success) {
+        err.textContent = data.error || "Join failed";
+        return;
+      }
+
+      document.getElementById('messages').innerHTML = '';
+      lastMsgId = 0;
+
+      if (data.messages) {
+        data.messages.forEach(m => addMessage(m));
+        lastMsgId = data.msg_count || data.messages.length;
+      }
+
+      updateUserList(data.users || []);
+      document.getElementById('sendBtn').disabled = false;
+      joined = true;
+      setStatus(true, "Connected as " + username);
+      startPolling();
+
+    } catch (e) {
+      err.textContent = "Connection error";
+    }
+  }
+
+  function updateUserList(users) {
+    const list = document.getElementById('user-list');
+    list.innerHTML = '';
+    users.forEach(u => {
+      if (!u) return;
+      const div = document.createElement('div');
+      div.textContent = u;
+      list.appendChild(div);
+    });
+
+    // Sidebar count
+    document.getElementById('userCount').textContent = users.length;
+
+    // TOP BAR ONLINE COUNT (NEW)
+    document.getElementById('onlineCount').textContent = users.length;
+  }
+
+  async function sendMessage() {
+    if (!joined) return;
+    const input = document.getElementById('msgInput');
+    const text = input.value.trim();
+    if (!text) return;
+    try {
+      await fetch('/api/message', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ conn_id: connId, message: text })
+      });
+      input.value = '';
+    } catch (e) {
+      console.log("send error", e);
+    }
+  }
+
+  function startPolling() {
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(async () => {
+      if (!connId) return;
+      try {
+        const res = await fetch('/api/updates', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ conn_id: connId, last_msg_id: lastMsgId })
+        });
+        const data = await res.json();
+
+        if (data.messages && data.messages.length > 0) {
+          data.messages.forEach(m => addMessage(m));
+          lastMsgId = data.msg_count || (lastMsgId + data.messages.length);
+        }
+
+        if (data.users) updateUserList(data.users);
+        setStatus(true, "Connected");
+
+      } catch (e) {
+        console.log("poll error", e);
+        setStatus(false, "Disconnected");
+      }
+    }, 2000);
+  }
+
+  async function leaveChat() {
+    if (!connId) return;
+    try {
+      navigator.sendBeacon('/api/leave', JSON.stringify({ conn_id: connId }));
+    } catch (e) {}
+  }
+
+  document.getElementById('joinBtn').onclick = joinChat;
+  document.getElementById('sendBtn').onclick = sendMessage;
+  document.getElementById('msgInput').addEventListener('keypress', e => {
+    if (e.key === 'Enter') sendMessage();
+  });
+  window.addEventListener('beforeunload', leaveChat);
+</script>
+</body>
+</html>
+
